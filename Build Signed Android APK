@@ -1,0 +1,106 @@
+name: Build Signed Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-29 platforms;android-34 build-tools;34.0.0"
+
+      - name: Prepare Release Signing Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASS || 'SniperPro2026!' }}
+          K_PASS: ${{ secrets.KEY_PASS || 'SniperPro2026!' }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > ${{ runner.temp }}/release-keystore.jks
+          else
+            keytool -genkeypair -v \
+              -keystore ${{ runner.temp }}/release-keystore.jks \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias sniper_pro \
+              -storepass "$KS_PASS" \
+              -keypass "$K_PASS" \
+              -dname "CN=XAUUSD SNIPER PRO, OU=Trading, O=SniperPro, L=London, C=GB"
+          fi
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build & Sign Release APK
+        env:
+          SNIPER_KEYSTORE_PATH: ${{ runner.temp }}/release-keystore.jks
+          SNIPER_KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS || 'SniperPro2026!' }}
+          SNIPER_KEY_ALIAS: sniper_pro
+          SNIPER_KEY_PASS: ${{ secrets.KEY_PASS || 'SniperPro2026!' }}
+          API_BASE_URL: ${{ vars.API_BASE_URL || 'https://ais-pre-ilwkrsnenjchxk6rreob46-90540889652.europe-west3.run.app' }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleRelease --no-daemon
+          else
+            gradle assembleRelease --no-daemon
+          fi
+
+          BUILD_TOOLS="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/34.0.0"
+
+          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            cp app/build/outputs/apk/release/app-release.apk XAUUSD-SNIPER-PRO.apk
+          elif [ -f "app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+            "$BUILD_TOOLS/zipalign" -p -f 4 \
+              app/build/outputs/apk/release/app-release-unsigned.apk \
+              app-release-aligned.apk
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$SNIPER_KEYSTORE_PATH" \
+              --ks-pass "pass:$SNIPER_KEYSTORE_PASS" \
+              --ks-key-alias "$SNIPER_KEY_ALIAS" \
+              --key-pass "pass:$SNIPER_KEY_PASS" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out XAUUSD-SNIPER-PRO.apk \
+              app-release-aligned.apk
+          else
+            echo "Release APK hin argamne!"
+            find app/build/outputs/apk -type f || true
+            exit 1
+          fi
+
+          "$BUILD_TOOLS/apksigner" verify --verbose XAUUSD-SNIPER-PRO.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XAUUSD-SNIPER-PRO-APK
+          path: XAUUSD-SNIPER-PRO.apk
+
+      - name: Publish Direct APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: XAUUSD SNIPER PRO v1.0.${{ github.run_number }}
+          files: XAUUSD-SNIPER-PRO.apk
+          generate_release_notes: true
